@@ -3,7 +3,7 @@ from datetime import datetime
 import yfinance as yf
 
 STARTING_CASH = 100000.00
-TRADES_FILE = "trades.csv"
+TRADES_FILE = "trades .csv"
 LOG_FILE = "daily_history.csv"
 
 def run_daily_check():

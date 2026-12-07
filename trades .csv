@@ -1,0 +1,5 @@
+ticker,shares,entry_price,role
+VOO,70,676.18,Core
+VT,200,151.74,Core
+NVDA,50,150.00,Satellite
+GOOGL,25,289.19,Satellite
