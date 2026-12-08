@@ -1,5 +1,4 @@
-Markdown
-# Investopedia Portfolio Tracker
+ Investopedia Portfolio Tracker
 
 A Python portfolio tracking and risk analytics project for a $100k Investopedia portfolio.
 
