@@ -1,6 +1,7 @@
 import csv
 from datetime import datetime
 import yfinance as yf
+from analytics_test import calculate_max_drawdown, load_portfolio_values
 
 STARTING_CASH = 100000.00
 TRADES_FILE = "trades .csv"
@@ -55,7 +56,10 @@ def run_daily_check():
     print("-" * 72)
     print(f"Cash Reserve:    ${cash_remaining:,.2f}")
     print(f"Total Portfolio: ${total_equity:,.2f} ({total_return_pct:+.2f}%)\n")
-
+    history_values = load_portfolio_values(LOG_FILE)
+    if history_values:
+        current_dd = calculate_max_drawdown(history_values)
+        print(f"Historical Max Drawdown: {current_dd:.2%}")
     # Append daily snapshot to daily_history.csv for GitHub tracking
     file_exists = False
     try:

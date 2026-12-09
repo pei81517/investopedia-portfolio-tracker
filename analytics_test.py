@@ -1,5 +1,5 @@
 import math
-
+import csv
 STOP_LOSS_THRESHOLD = -0.15
 TRADING_DAYS_PER_YEAR = 252
 
@@ -46,14 +46,32 @@ def calculate_annualized_sharpe(
     annualized_return = mean_daily * TRADING_DAYS_PER_YEAR
     return (annualized_return - risk_free_rate) / vol
 
-
+def load_portfolio_values(csv_path: str) -> list[float]:
+    values: list[float] = []
+    with open(csv_path, mode="r", encoding="utf-8", newline="") as f:
+        reader = csv.DictReader(f)
+        for row in reader:
+            raw_val = (row.get("total_value") or row.get("portfolio_value") or row.get("value") or "").strip()
+            if not raw_val:
+                continue
+            try:
+                values.append(float(raw_val))
+            except ValueError:
+                continue
+    return values
 if __name__ == "__main__":
-    sample_values = [100000.0, 102500.0, 98692.80, 84000.0]
-    worst_dd = calculate_max_drawdown(sample_values)
+    loaded_values = load_portfolio_values("daily_history.csv")
+    portfolio_values = loaded_values if loaded_values else [100000.0, 102500.0, 98692.80, 84000.0]
+    worst_dd = calculate_max_drawdown(portfolio_values)
     print(f"Worst drawdown: {worst_dd:.2%}")
 
-    sample_returns = [0.008, -0.004, 0.011, 0.003, -0.002]
-    ann_vol = calculate_annualized_volatility(sample_returns)
-    sharpe = calculate_annualized_sharpe(sample_returns)
+    real_returns = [
+        (portfolio_values[i] - portfolio_values[i - 1]) / portfolio_values[i - 1]
+        for i in range(1, len(portfolio_values))
+        if portfolio_values[i - 1] != 0
+    ]
+    returns_to_use = real_returns if len(real_returns) >= 2 else [0.008, -0.004, 0.011, 0.003, -0.002]
+    ann_vol = calculate_annualized_volatility(returns_to_use)
+    sharpe = calculate_annualized_sharpe(returns_to_use)
     print(f"Annualized Volatility: {ann_vol:.2%}")
     print(f"Annualized Sharpe Ratio: {sharpe:.2f}")
