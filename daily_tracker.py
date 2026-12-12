@@ -2,8 +2,10 @@ import csv
 from datetime import datetime
 import yfinance as yf
 from analytics_test import (
+    calculate_alpha,
     calculate_annualized_sharpe,
     calculate_annualized_volatility,
+    calculate_beta,
     calculate_max_drawdown,
     load_portfolio_values,
 )
@@ -84,21 +86,39 @@ def run_daily_check():
                 sharpe = calculate_annualized_sharpe(daily_returns)
                 print(f"Annualized Volatility:   {ann_vol:.2%}")
                 print(f"Annualized Sharpe Ratio: {sharpe:.2f}")
-
-        # Append daily snapshot to daily_history.csv for GitHub tracking
-        file_exists = False
+                spy_hist = yf.Ticker("SPY").history(period="1mo")
+        if len(spy_hist) >= len(daily_returns) + 1:
+            spy_closes = spy_hist["Close"].tolist()
+            spy_returns = [
+                (spy_closes[i] - spy_closes[i - 1]) / spy_closes[i - 1]
+                for i in range(1, len(spy_closes))
+            ]
+            beta = calculate_beta(daily_returns, spy_returns)
+            spy_period_ret = (
+                (spy_closes[-1] - spy_closes[-len(history_values)])
+                / spy_closes[-len(history_values)]
+            ) * 100
+            alpha = calculate_alpha(total_return_pct, spy_period_ret, beta)
+            print(f"Portfolio Beta (vs SPY): {beta:.2f}")
+            print(f"Jensen's Alpha:          {alpha:+.2f}%")
+        today = datetime.now().strftime("%Y-%m-%d")
+        rows = []
         try:
-            with open(LOG_FILE, "r", encoding="utf-8"):
-                file_exists = True
+            with open(LOG_FILE, mode="r", newline="", encoding="utf-8") as f:
+                reader = csv.reader(f)
+                next(reader, None)
+                for row in reader:
+                    if row and row[0] != today:
+                        rows.append(row)
         except FileNotFoundError:
             pass
 
-        with open(LOG_FILE, mode="a", newline="", encoding="utf-8") as f:
-            writer = csv.writer(f)
-            if not file_exists:
-                writer.writerow(["date", "total_value", "cash_remaining", "return_pct"])
-            writer.writerow([today, round(total_equity, 2), round(cash_remaining, 2), round(total_return_pct, 2)])
+        rows.append([today, round(total_equity, 2), round(cash_remaining, 2), round(total_return_pct, 2)])
 
+        with open(LOG_FILE, mode="w", newline="", encoding="utf-8") as f:
+            writer = csv.writer(f)
+            writer.writerow(["date", "total_value", "cash_remaining", "return_pct"])
+            writer.writerows(rows)
 
 if __name__ == "__main__":
     run_daily_check()

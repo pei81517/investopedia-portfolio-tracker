@@ -1,77 +1,117 @@
-import math
 import csv
-STOP_LOSS_THRESHOLD = -0.15
-TRADING_DAYS_PER_YEAR = 252
+import math
+
+
+def load_portfolio_values(filename: str) -> list[float]:
+    """Load historical portfolio total values from a CSV log file."""
+    values: list[float] = []
+    try:
+        with open(filename, mode="r", newline="", encoding="utf-8") as f:
+            reader = csv.DictReader(f)
+            for row in reader:
+                if not row:
+                    continue
+                raw_val = row.get("total_value")
+                if raw_val is not None and str(raw_val).strip() != "":
+                    values.append(float(raw_val))
+    except FileNotFoundError:
+        return []
+    return values
 
 
 def calculate_max_drawdown(values: list[float]) -> float:
+    """Calculate maximum drawdown as a percentage (e.g., -12.50 means -12.50%)."""
     if not values:
         return 0.0
 
     peak = values[0]
-    max_dd = 0.0
+    max_dd_pct = 0.0
 
     for val in values:
         if val > peak:
             peak = val
-        drawdown = (val - peak) / peak
-        if drawdown < max_dd:
-            max_dd = drawdown
+        if peak > 0:
+            dd_pct = ((val - peak) / peak) * 100.0
+            if dd_pct < max_dd_pct:
+                max_dd_pct = dd_pct
 
-    if max_dd <= STOP_LOSS_THRESHOLD:
-        print(f"ALERT: Max drawdown {max_dd:.2%} hit or exceeded -15.00% stop-loss!")
-
-    return max_dd
+    return max_dd_pct
 
 
-def calculate_annualized_volatility(daily_returns: list[float]) -> float:
-    n = len(daily_returns)
+def calculate_annualized_volatility(returns: list[float], trading_days: int = 252) -> float:
+    """Calculate annualized volatility from a list of period returns."""
+    n = len(returns)
     if n < 2:
         return 0.0
 
-    mean_return = sum(daily_returns) / n
-    variance = sum((r - mean_return) ** 2 for r in daily_returns) / (n - 1)
-    daily_std = math.sqrt(variance)
-    return daily_std * math.sqrt(TRADING_DAYS_PER_YEAR)
+    mean_ret = sum(returns) / n
+    variance = sum((r - mean_ret) ** 2 for r in returns) / (n - 1)
+    daily_vol = math.sqrt(variance)
+    return daily_vol * math.sqrt(trading_days)
 
 
 def calculate_annualized_sharpe(
-    daily_returns: list[float], risk_free_rate: float = 0.04
+    returns: list[float],
+    risk_free_annual: float = 0.045,
+    trading_days: int = 252,
 ) -> float:
-    vol = calculate_annualized_volatility(daily_returns)
-    if vol == 0.0:
+    """Calculate annualized Sharpe ratio from a list of daily returns."""
+    n = len(returns)
+    if n < 2:
         return 0.0
 
-    mean_daily = sum(daily_returns) / len(daily_returns)
-    annualized_return = mean_daily * TRADING_DAYS_PER_YEAR
-    return (annualized_return - risk_free_rate) / vol
+    annualized_vol = calculate_annualized_volatility(returns, trading_days=trading_days)
+    annualized_vol = calculate_annualized_volatility(returns, trading_days=trading_days)
+    if annualized_vol == 0:
+        return 0.0
 
-def load_portfolio_values(csv_path: str) -> list[float]:
-    values: list[float] = []
-    with open(csv_path, mode="r", encoding="utf-8", newline="") as f:
-        reader = csv.DictReader(f)
-        for row in reader:
-            raw_val = (row.get("total_value") or row.get("portfolio_value") or row.get("value") or "").strip()
-            if not raw_val:
-                continue
-            try:
-                values.append(float(raw_val))
-            except ValueError:
-                continue
-    return values
+    mean_daily = sum(returns) / n
+    ann_return = mean_daily * trading_days
+    return (ann_return - risk_free_annual) / annualized_vol
+
+def calculate_beta(portfolio_returns: list[float], benchmark_returns: list[float]) -> float:
+    """Calculate portfolio Beta relative to a market benchmark (e.g., SPY)."""
+    n = min(len(portfolio_returns), len(benchmark_returns))
+    if n < 2:
+        return 1.0
+
+    p_ret = portfolio_returns[-n:]
+    b_ret = benchmark_returns[-n:]
+
+    mean_p = sum(p_ret) / n
+    mean_b = sum(b_ret) / n
+
+    covariance = sum((p_ret[i] - mean_p) * (b_ret[i] - mean_b) for i in range(n)) / (n - 1)
+    benchmark_variance = sum((b_ret[i] - mean_b) ** 2 for i in range(n)) / (n - 1)
+
+    if benchmark_variance == 0:
+        return 1.0
+    return covariance / benchmark_variance
+
+
+def calculate_alpha(
+    portfolio_return_pct: float,
+    benchmark_return_pct: float,
+    beta: float,
+    risk_free_rate_pct: float = 4.5,
+) -> float:
+    """Calculate Jensen's Alpha (%) over the period."""
+    expected_return = risk_free_rate_pct + beta * (benchmark_return_pct - risk_free_rate_pct)
+    return portfolio_return_pct - expected_return
+
+
 if __name__ == "__main__":
-    loaded_values = load_portfolio_values("daily_history.csv")
-    portfolio_values = loaded_values if loaded_values else [100000.0, 102500.0, 98692.80, 84000.0]
-    worst_dd = calculate_max_drawdown(portfolio_values)
-    print(f"Worst drawdown: {worst_dd:.2%}")
+    sample_values = [100000.0, 101200.0, 99800.0, 102500.0, 101900.0]
+    worst_dd = calculate_max_drawdown(sample_values)
+    print(f"Worst drawdown: {worst_dd:.2f}%")
 
     real_returns = [
-        (portfolio_values[i] - portfolio_values[i - 1]) / portfolio_values[i - 1]
-        for i in range(1, len(portfolio_values))
-        if portfolio_values[i - 1] != 0
+        (sample_values[i] - sample_values[i - 1]) / sample_values[i - 1]
+        for i in range(1, len(sample_values))
+        if sample_values[i - 1] != 0
     ]
     returns_to_use = real_returns if len(real_returns) >= 2 else [0.008, -0.004, 0.011, 0.003, -0.002]
     ann_vol = calculate_annualized_volatility(returns_to_use)
     sharpe = calculate_annualized_sharpe(returns_to_use)
-    print(f"Annualized Volatility: {ann_vol:.2%}")
+    print(f"Annualized Volatility:   {ann_vol:.2%}")
     print(f"Annualized Sharpe Ratio: {sharpe:.2f}")
