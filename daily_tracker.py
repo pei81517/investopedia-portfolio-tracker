@@ -1,6 +1,7 @@
 import csv
 from datetime import datetime
 from pathlib import Path
+import random
 import yfinance as yf
 from analytics_test import (
     analyze_positions,
@@ -11,7 +12,10 @@ from analytics_test import (
     calculate_correlation_matrix,
     calculate_ewma_volatility,
     calculate_max_drawdown,
+    calculate_risk_contributions,
     calculate_var_cvar,
+    optimize_max_sharpe_weights,
+    run_monte_carlo_simulation,
 )
 
 STARTING_CASH = 100000.00
@@ -143,6 +147,7 @@ def get_daily_returns(ticker, period="3mo"):
 
 
 def run_daily_check():
+    random.seed(42)
     trades = load_trades(TRADES_FILES)
     pos_shares = {}
     pos_cost = {}
@@ -257,6 +262,58 @@ def run_daily_check():
     for t1 in tracked_tickers:
         row_str = f"{t1:<8}" + "".join(f"{corr[t1][t2]:>8.2f}" for t2 in tracked_tickers)
         print(row_str)
+
+    weights_map = {
+        item["ticker"]: item["weight_pct"] / 100.0
+        for item in analyzed
+        if item["ticker"] in returns_map
+    }
+    if not weights_map and tracked_tickers:
+        eq_w = 1.0 / len(tracked_tickers)
+        weights_map = {t: eq_w for t in tracked_tickers}
+
+    mc = run_monte_carlo_simulation(
+        returns_by_ticker=returns_map,
+        weights_by_ticker=weights_map,
+        current_value=total_value,
+        horizon_days=20,
+        num_sims=2000,
+        stop_loss_pct=STOP_LOSS_PCT,
+    )
+
+    print("\n=== 20-Day Correlated Monte Carlo (2,000 Paths) ===")
+    print(f"Expected Terminal Value: ${mc['expected_value']:,.2f}")
+    print(f"MC 95% Horizon VaR:      -${mc['mc_var_95_usd']:,.2f}")
+    print(f"MC 95% Horizon CVaR:     -${mc['mc_cvar_95_usd']:,.2f}")
+    print(f"Prob. of -15% Breach:    {mc['prob_stop_loss_pct']:.1f}%")
+
+    aligned_len = min(len(returns_map[t]) for t in tracked_tickers)
+    ordered_series = [returns_map[t][-aligned_len:] for t in tracked_tickers]
+    ordered_weights = [weights_map.get(t, 0.0) for t in tracked_tickers]
+    cov_mat = [[0.0] * len(tracked_tickers) for _ in range(len(tracked_tickers))]
+    for i in range(len(tracked_tickers)):
+        for j in range(len(tracked_tickers)):
+            mi = sum(ordered_series[i]) / aligned_len
+            mj = sum(ordered_series[j]) / aligned_len
+            cov_mat[i][j] = sum(
+                (ordered_series[i][k] - mi) * (ordered_series[j][k] - mj)
+                for k in range(aligned_len)
+            ) / max(1, aligned_len - 1)
+
+    risk_shares = calculate_risk_contributions(cov_mat, ordered_weights)
+    opt_weights = optimize_max_sharpe_weights(returns_map, max_weight=0.50)
+
+    print("\n=== Risk Attribution & Max-Sharpe Rebalance Targets ===")
+    for idx, t in enumerate(tracked_tickers):
+        cur_w = ordered_weights[idx] * 100.0
+        risk_pct = risk_shares[idx] * 100.0
+        tgt_w = opt_weights.get(t, 0.0) * 100.0
+        delta_usd = (opt_weights.get(t, 0.0) - ordered_weights[idx]) * total_value
+        action = "BUY " if delta_usd > 25 else ("SELL" if delta_usd < -25 else "HOLD")
+        print(
+            f"{t:<6} | Cur Wt: {cur_w:5.1f}% | Risk Share: {risk_pct:5.1f}% | "
+            f"Target Wt: {tgt_w:5.1f}% | {action} ${abs(delta_usd):,.2f}"
+        )
 
 
 if __name__ == "__main__":
