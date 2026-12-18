@@ -191,6 +191,7 @@ def run_monte_carlo_simulation(
     horizon_days=20,
     num_sims=2000,
     stop_loss_pct=-15.0,
+    shock_multiplier=1.0,
     seed=42,
 ):
     """Simulate correlated multi-asset paths and return terminal risk stats."""
@@ -239,7 +240,7 @@ def run_monte_carlo_simulation(
         for _ in range(horizon_days):
             z = [sample_standard_normal(rng) for _ in range(m)]
             correlated_shocks = [
-                means[i] + sum(chol[i][j] * z[j] for j in range(i + 1))
+                means[i] + shock_multiplier * sum(chol[i][j] * z[j] for j in range(i + 1))
                 for i in range(m)
             ]
             port_step_ret = sum(weights[i] * correlated_shocks[i] for i in range(m))
@@ -359,6 +360,7 @@ def optimize_max_sharpe_weights(
 
     return {tickers[i]: best_w[i] for i in range(m)}
 
+
 def detect_volatility_regime(daily_returns, short_lambda=0.90, long_window=60):
     """Compare fast EWMA vol to baseline realized vol to classify market regime."""
     n = len(daily_returns)
@@ -393,12 +395,13 @@ def optimize_erc_weights(cov_matrix, tickers, steps=500, lr=0.05):
 
     for _ in range(steps):
         rc = calculate_risk_contributions(cov_matrix, w)
-        # Scale each weight inversely to its current risk-share overshoot
         updated = [max(1e-6, w[i] * ((target_rc / max(1e-6, rc[i])) ** lr)) for i in range(m)]
         total_w = sum(updated)
         w = [x / total_w for x in updated]
 
     return {tickers[i]: w[i] for i in range(m)}
+
+
 if __name__ == "__main__":
     sample_hist = [100000.0, 101200.0, 99800.0, 102500.0]
     sample_rets = [
