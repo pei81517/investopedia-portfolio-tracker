@@ -339,6 +339,54 @@ def run_daily_check():
             f"ERC Risk Share: {rc_after:5.1f}% | {action} ${abs(delta_usd):,.2f}"
         )
 
+    mc_regime = run_monte_carlo_simulation(
+        returns_by_ticker=returns_map,
+        weights_by_ticker=weights_map,
+        current_value=total_value,
+        horizon_days=20,
+        num_sims=2000,
+        stop_loss_pct=STOP_LOSS_PCT,
+        shock_multiplier=regime["shock_multiplier"],
+    )
+    mc_stress = run_monte_carlo_simulation(
+        returns_by_ticker=returns_map,
+        weights_by_ticker=weights_map,
+        current_value=total_value,
+        horizon_days=20,
+        num_sims=2000,
+        stop_loss_pct=STOP_LOSS_PCT,
+        shock_multiplier=1.5,
+    )
+    mc_erc = run_monte_carlo_simulation(
+        returns_by_ticker=returns_map,
+        weights_by_ticker=erc_weights,
+        current_value=total_value,
+        horizon_days=20,
+        num_sims=2000,
+        stop_loss_pct=STOP_LOSS_PCT,
+        shock_multiplier=1.5,
+    )
+
+    print("\n=== Regime-Scaled & Stress-Test 20-Day Monte Carlo ===")
+    print(
+        f"Current Portfolio ({regime['shock_multiplier']:.2f}x vol): "
+        f"95% VaR -${mc_regime['mc_var_95_usd']:,.2f} | "
+        f"CVaR -${mc_regime['mc_cvar_95_usd']:,.2f} | "
+        f"-15% Breach: {mc_regime['prob_stop_loss_pct']:.1f}%"
+    )
+    print(
+        f"Current Portfolio (1.50x stress): "
+        f"95% VaR -${mc_stress['mc_var_95_usd']:,.2f} | "
+        f"CVaR -${mc_stress['mc_cvar_95_usd']:,.2f} | "
+        f"-15% Breach: {mc_stress['prob_stop_loss_pct']:.1f}%"
+    )
+    print(
+        f"ERC Portfolio     (1.50x stress): "
+        f"95% VaR -${mc_erc['mc_var_95_usd']:,.2f} | "
+        f"CVaR -${mc_erc['mc_cvar_95_usd']:,.2f} | "
+        f"-15% Breach: {mc_erc['prob_stop_loss_pct']:.1f}%"
+    )
+
 
 if __name__ == "__main__":
     run_daily_check()
