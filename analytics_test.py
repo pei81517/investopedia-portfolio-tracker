@@ -359,7 +359,46 @@ def optimize_max_sharpe_weights(
 
     return {tickers[i]: best_w[i] for i in range(m)}
 
+def detect_volatility_regime(daily_returns, short_lambda=0.90, long_window=60):
+    """Compare fast EWMA vol to baseline realized vol to classify market regime."""
+    n = len(daily_returns)
+    if n < 10:
+        return {"regime": "NORMAL", "ratio": 1.0, "shock_multiplier": 1.0}
 
+    fast_vol = calculate_ewma_volatility(daily_returns, lambda_decay=short_lambda)
+    baseline_slice = daily_returns[-min(n, long_window) :]
+    base_vol = calculate_annualized_volatility(baseline_slice)
+
+    ratio = (fast_vol / base_vol) if base_vol > 1e-9 else 1.0
+    if ratio >= 1.25:
+        return {"regime": "HIGH_VOL", "ratio": ratio, "shock_multiplier": min(1.5, ratio)}
+    elif ratio <= 0.80:
+        return {"regime": "LOW_VOL", "ratio": ratio, "shock_multiplier": max(0.8, ratio)}
+    return {"regime": "NORMAL", "ratio": ratio, "shock_multiplier": 1.0}
+
+
+def optimize_erc_weights(cov_matrix, tickers, steps=500, lr=0.05):
+    """
+    Equal Risk Contribution (Risk Parity) via multiplicative gradient updates.
+    Finds long-only weights summing to 1 so every asset contributes 1/N of portfolio variance.
+    """
+    m = len(tickers)
+    if m == 0:
+        return {}
+    if m == 1:
+        return {tickers[0]: 1.0}
+
+    target_rc = 1.0 / m
+    w = [1.0 / m for _ in range(m)]
+
+    for _ in range(steps):
+        rc = calculate_risk_contributions(cov_matrix, w)
+        # Scale each weight inversely to its current risk-share overshoot
+        updated = [max(1e-6, w[i] * ((target_rc / max(1e-6, rc[i])) ** lr)) for i in range(m)]
+        total_w = sum(updated)
+        w = [x / total_w for x in updated]
+
+    return {tickers[i]: w[i] for i in range(m)}
 if __name__ == "__main__":
     sample_hist = [100000.0, 101200.0, 99800.0, 102500.0]
     sample_rets = [
