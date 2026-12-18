@@ -14,6 +14,8 @@ from analytics_test import (
     calculate_max_drawdown,
     calculate_risk_contributions,
     calculate_var_cvar,
+    detect_volatility_regime,
+    optimize_erc_weights,
     optimize_max_sharpe_weights,
     run_monte_carlo_simulation,
 )
@@ -313,6 +315,28 @@ def run_daily_check():
         print(
             f"{t:<6} | Cur Wt: {cur_w:5.1f}% | Risk Share: {risk_pct:5.1f}% | "
             f"Target Wt: {tgt_w:5.1f}% | {action} ${abs(delta_usd):,.2f}"
+        )
+
+    regime = detect_volatility_regime(daily_returns)
+    erc_weights = optimize_erc_weights(cov_mat, tracked_tickers)
+
+    print("\n=== Volatility Regime & Equal Risk Contribution (Risk Parity) ===")
+    print(
+        f"Market Regime: {regime['regime']} "
+        f"(Fast/Base Vol Ratio: {regime['ratio']:.2f}x | "
+        f"Shock Scale: {regime['shock_multiplier']:.2f}x)"
+    )
+    erc_w_list = [erc_weights.get(t, 0.0) for t in tracked_tickers]
+    erc_rc = calculate_risk_contributions(cov_mat, erc_w_list)
+    for idx, t in enumerate(tracked_tickers):
+        cur_w = ordered_weights[idx] * 100.0
+        tgt_w = erc_weights.get(t, 0.0) * 100.0
+        rc_after = erc_rc[idx] * 100.0
+        delta_usd = (erc_weights.get(t, 0.0) - ordered_weights[idx]) * total_value
+        action = "BUY " if delta_usd > 25 else ("SELL" if delta_usd < -25 else "HOLD")
+        print(
+            f"{t:<6} | Cur Wt: {cur_w:5.1f}% | ERC Target: {tgt_w:5.1f}% | "
+            f"ERC Risk Share: {rc_after:5.1f}% | {action} ${abs(delta_usd):,.2f}"
         )
 
 
