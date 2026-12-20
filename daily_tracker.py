@@ -1,112 +1,156 @@
 import csv
-import os
+import math
+from datetime import date
+from pathlib import Path
 import yfinance as yf
 
-TRADES_FILE = "trades . csv"
-HISTORY_FILE = "daily_history.csv"
 TICKERS = ["VOO", "VT", "NVDA", "GOOGL"]
+BASE_DIR = Path("/Users/pei/investopedia-tracker")
+TRADES_FILE = BASE_DIR / "trades . csv"
+HISTORY_FILE = BASE_DIR / "daily_history.csv"
 STARTING_CASH = 100000.0
-CASH_OVERRIDE = None  # Set a number here if you want to lock cash instead of STARTING_CASH - cost_basis
+
+FIELDNAMES = [
+    "date",
+    "account_value",
+    "cash",
+    "VOO_shares",
+    "VT_shares",
+    "NVDA_shares",
+    "GOOGL_shares",
+    "VOO_weight",
+    "VT_weight",
+    "NVDA_weight",
+    "GOOGL_weight",
+    "daily_return_pct",
+]
 
 
-def load_positions(trades_path):
-    """Loads share counts and cost basis from holdings-style trades CSV."""
+def parse_float(val: str | None, default: float = 0.0) -> float:
+    if val is None:
+        return default
+    cleaned = str(val).strip().replace("$", "").replace(",", "").replace("%", "")
+    if not cleaned:
+        return default
+    try:
+        return float(cleaned)
+    except ValueError:
+        return default
+
+
+def normalize_row(row: dict[str, str]) -> dict[str, str]:
+    normalized: dict[str, str] = {}
+    for k, v in row.items():
+        if k is None:
+            continue
+        clean_key = k.replace("\ufeff", "").strip().lower()
+        normalized[clean_key] = (v or "").strip()
+    return normalized
+
+
+def load_positions_and_cash(trades_path: Path) -> tuple[dict[str, float], float]:
     shares = {t: 0.0 for t in TICKERS}
-    cost_basis = 0.0
+    cash = STARTING_CASH
+    if not trades_path.exists():
+        
+        return shares, cash
 
-    if not os.path.exists(trades_path):
-        print(f"[!] {trades_path} not found. Using empty positions.")
-        return shares, STARTING_CASH
+    with trades_path.open(newline="", encoding="utf-8-sig") as f:
+        rows = [normalize_row(r) for r in csv.DictReader(f)]
 
-    with open(trades_path, mode="r", newline="", encoding="utf-8") as f:
-        reader = csv.DictReader(f)
-        for row in reader:
-            ticker = (row.get("ticker") or "").strip().upper()
-            if not ticker:
-                continue
-            qty = float(row.get("shares") or 0.0)
-            entry = float(row.get("entry_price") or 0.0)
-            shares[ticker] = shares.get(ticker, 0.0) + qty
-            cost_basis += qty * entry
+   
 
-    if CASH_OVERRIDE is not None:
-        cash = float(CASH_OVERRIDE)
-    else:
-        cash = max(STARTING_CASH - cost_basis, 0.0)
+    for row in rows:
+        ticker = (row.get("ticker") or row.get("symbol") or "").strip().upper()
+        side = (row.get("side") or row.get("action") or "").strip().lower()
+        qty = parse_float(row.get("shares") or row.get("quantity"), 0.0)
+        price = parse_float(
+            row.get("entry_price") or row.get("price") or row.get("fill_price"),
+            0.0,
+        )
+        fee = parse_float(row.get("fee") or row.get("commission"), 0.0)
+
+        if ticker not in shares or qty <= 0:
+            continue
+        if side in {"sell", "s"}:
+            shares[ticker] -= qty
+            cash += qty * price - fee
+        else:
+            shares[ticker] += qty
+            cash -= qty * price + fee
+
     return shares, cash
 
 
-def fetch_latest_prices(tickers):
-    """Fetches latest regular close prices via yfinance (auto_adjust=True)."""
-    data = yf.download(
-        tickers=tickers,
-        period="5d",
-        interval="1d",
-        auto_adjust=True,
-        progress=False,
-    )
-    closes = data["Close"]
-    latest_prices = {}
-    last_date = str(closes.index[-1].date())
-
+def fetch_prices(tickers: list[str]) -> dict[str, float]:
+    data = yf.download(tickers, period="5d", auto_adjust=True, progress=False)
+    close = data["Close"]
+    prices: dict[str, float] = {}
     for t in tickers:
-        series = closes[t].dropna()
-        latest_prices[t] = float(series.iloc[-1])
+        series = close[t].dropna() if hasattr(close, "__getitem__") else close.dropna()
+        val = float(series.iloc[-1])
+        if math.isnan(val) or val <= 0:
+            raise ValueError(f"Invalid latest price for {t}")
+        prices[t] = val
+    return prices
 
-    return last_date, latest_prices
+
+def load_history_rows(history_path: Path) -> list[dict[str, str]]:
+    if not history_path.exists():
+        return []
+    with history_path.open(newline="", encoding="utf-8-sig") as f:
+        return [normalize_row(r) for r in csv.DictReader(f)]
 
 
-def upsert_daily_history(history_path, date_str, total_value, cash, equity_value):
-    """Updates or appends the row for date_str in daily_history.csv."""
-    rows = []
-    fieldnames = ["date", "total_value", "equity_value", "cash"]
+def main() -> None:
+    today_str = date.today().isoformat()
+    shares, cash = load_positions_and_cash(TRADES_FILE)
+    prices = fetch_prices(TICKERS)
 
-    if os.path.exists(history_path):
-        with open(history_path, mode="r", newline="", encoding="utf-8") as f:
-            reader = csv.DictReader(f)
-            if reader.fieldnames:
-                fieldnames = reader.fieldnames
-            for row in reader:
-                if row.get("date") != date_str:
-                    rows.append(row)
+    positions_val = {t: shares[t] * prices[t] for t in TICKERS}
+    account_value = cash + sum(positions_val.values())
+    weights = {
+        t: (positions_val[t] / account_value) if account_value > 0 else 0.0
+        for t in TICKERS
+    }
+
+    rows = load_history_rows(HISTORY_FILE)
+    prev_val = parse_float(rows[-1].get("account_value"), 0.0) if rows else 0.0
+    daily_return_pct = ((account_value / prev_val) - 1.0) * 100.0 if prev_val > 0 else 0.0
 
     new_row = {
-        "date": date_str,
-        "total_value": f"{total_value:.2f}",
-        "equity_value": f"{equity_value:.2f}",
+        "date": today_str,
+        "account_value": f"{account_value:.2f}",
         "cash": f"{cash:.2f}",
+        "VOO_shares": f"{shares['VOO']:.4f}",
+        "VT_shares": f"{shares['VT']:.4f}",
+        "NVDA_shares": f"{shares['NVDA']:.4f}",
+        "GOOGL_shares": f"{shares['GOOGL']:.4f}",
+        "VOO_weight": f"{weights['VOO']:.4f}",
+        "VT_weight": f"{weights['VT']:.4f}",
+        "NVDA_weight": f"{weights['NVDA']:.4f}",
+        "GOOGL_weight": f"{weights['GOOGL']:.4f}",
+        "daily_return_pct": f"{daily_return_pct:+.2f}",
     }
-    rows.append(new_row)
-    rows.sort(key=lambda r: r["date"])
 
-    with open(history_path, mode="w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=fieldnames)
+    updated_rows = [r for r in rows if (r.get("date") or "").strip() != today_str]
+    updated_rows.append(new_row)
+
+    with HISTORY_FILE.open("w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=FIELDNAMES)
         writer.writeheader()
-        for row in rows:
-            clean_row = {k: row.get(k, "") for k in fieldnames}
-            writer.writerow(clean_row)
+        for r in updated_rows:
+            writer.writerow({k: r.get(k, "") for k in FIELDNAMES})
 
-
-def main():
-    shares, cash = load_positions(TRADES_FILE)
-    date_str, prices = fetch_latest_prices(TICKERS)
-
-    equity_value = 0.0
-    print(f"\n=== Portfolio Snapshot ({date_str}) ===")
+    print(
+        f"Logged {today_str} -> Account: ${account_value:,.2f} | "
+        f"Cash: ${cash:,.2f} | Ret: {daily_return_pct:+.2f}%"
+    )
     for t in TICKERS:
-        qty = shares.get(t, 0.0)
-        val = qty * prices[t]
-        equity_value += val
-        print(f"  {t:5s} | {qty:8.4f} sh | ${prices[t]:8.2f} | ${val:10.2f}")
-
-    total_value = equity_value + cash
-    print("-" * 46)
-    print(f"  Cash:         ${cash:10.2f}")
-    print(f"  Equity Value: ${equity_value:10.2f}")
-    print(f"  Total Value:  ${total_value:10.2f}\n")
-
-    upsert_daily_history(HISTORY_FILE, date_str, total_value, cash, equity_value)
-    print(f"[✓] Synced {date_str} into {HISTORY_FILE}")
+        print(
+            f"  {t:5}: {shares[t]:8.4f} sh @ ${prices[t]:7.2f} "
+            f"(wt {weights[t]*100:5.1f}%)"
+        )
 
 
 if __name__ == "__main__":
