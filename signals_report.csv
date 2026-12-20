@@ -1,0 +1,5 @@
+timestamp,ticker,last_close,rsi_14,ema_signal,buy_hold_1y_pct,ema_strat_1y_pct,buy_hold_sharpe,ema_strat_sharpe
+2026-12-20 20:55,VOO,670.70,48.94,CASH,+8.11,+3.19,0.31,-0.06
+2026-12-20 20:55,VT,148.24,42.93,CASH,+6.41,+1.46,0.21,-0.21
+2026-12-20 20:55,NVDA,141.22,42.42,CASH,-21.67,-14.45,-0.27,-0.59
+2026-12-20 20:55,GOOGL,282.49,40.75,CASH,-7.78,+0.69,-0.18,-0.11
