@@ -1,0 +1,5 @@
+date,ticker,role,current_wt,invested_wt,target_wt,drift_pct,action,est_shares,est_dollars
+2026-12-23,VOO,Core,0.4776,0.5176,0.45,2.76,HOLD,0,0.0
+2026-12-23,VT,Core,0.3016,0.3268,0.3,0.16,HOLD,0,0.0
+2026-12-23,NVDA,Satellite,0.0718,0.0778,0.075,-0.32,HOLD,0,0.0
+2026-12-23,GOOGL,Satellite,0.0718,0.0778,0.075,-0.32,HOLD,0,0.0
