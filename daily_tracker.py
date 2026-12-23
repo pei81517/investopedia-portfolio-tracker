@@ -1,64 +1,46 @@
 import csv
-import math
 from datetime import date
 from pathlib import Path
 import yfinance as yf
 
 TICKERS = ["VOO", "VT", "NVDA", "GOOGL"]
-BASE_DIR = Path("/Users/pei/investopedia-tracker")
-TRADES_FILE = BASE_DIR / "trades . csv"
-HISTORY_FILE = BASE_DIR / "daily_history.csv"
+CORE_TICKERS = {"VOO", "VT"}
+SATELLITE_TICKERS = {"NVDA", "GOOGL"}
 STARTING_CASH = 100000.0
 
-FIELDNAMES = [
-    "date",
-    "account_value",
-    "cash",
-    "VOO_shares",
-    "VT_shares",
-    "NVDA_shares",
-    "GOOGL_shares",
-    "VOO_weight",
-    "VT_weight",
-    "NVDA_weight",
-    "GOOGL_weight",
-    "daily_return_pct",
-]
+BASE_DIR = Path("/Users/pei/investopedia-tracker")
+HISTORY_FILE = BASE_DIR / "daily_history.csv"
+TRADES_FILE = BASE_DIR / "trades .csv"
+FALLBACK_TRADES_FILE = BASE_DIR / "trades.csv"
 
 
-def parse_float(val: str | None, default: float = 0.0) -> float:
-    if val is None:
-        return default
-    cleaned = str(val).strip().replace("$", "").replace(",", "").replace("%", "")
-    if not cleaned:
+def parse_float(value, default=0.0):
+    if value is None or value == "":
         return default
     try:
-        return float(cleaned)
+        return float(str(value).replace("$", "").replace(",", "").strip())
     except ValueError:
         return default
 
 
-def normalize_row(row: dict[str, str]) -> dict[str, str]:
-    normalized: dict[str, str] = {}
-    for k, v in row.items():
-        if k is None:
-            continue
-        clean_key = k.replace("\ufeff", "").strip().lower()
-        normalized[clean_key] = (v or "").strip()
-    return normalized
+def normalize_row(row: dict) -> dict:
+    return {
+        (k or "").strip().lower(): (v or "").strip()
+        for k, v in row.items()
+        if k is not None
+    }
 
 
 def load_positions_and_cash(trades_path: Path) -> tuple[dict[str, float], float]:
     shares = {t: 0.0 for t in TICKERS}
     cash = STARTING_CASH
-    if not trades_path.exists():
-        
+
+    path = trades_path if trades_path.exists() else FALLBACK_TRADES_FILE
+    if not path.exists():
         return shares, cash
 
-    with trades_path.open(newline="", encoding="utf-8-sig") as f:
+    with path.open(newline="", encoding="utf-8-sig") as f:
         rows = [normalize_row(r) for r in csv.DictReader(f)]
-
-   
 
     for row in rows:
         ticker = (row.get("ticker") or row.get("symbol") or "").strip().upper()
@@ -72,86 +54,87 @@ def load_positions_and_cash(trades_path: Path) -> tuple[dict[str, float], float]
 
         if ticker not in shares or qty <= 0:
             continue
-        if side in {"sell", "s"}:
-            shares[ticker] -= qty
-            cash += qty * price - fee
-        else:
+
+        if side in {"buy", "b"}:
             shares[ticker] += qty
             cash -= qty * price + fee
+        elif side in {"sell", "s"}:
+            shares[ticker] -= qty
+            cash += qty * price - fee
 
     return shares, cash
 
 
-def fetch_prices(tickers: list[str]) -> dict[str, float]:
+def fetch_latest_prices(tickers: list[str]) -> dict[str, float]:
+    prices = {}
     data = yf.download(tickers, period="5d", auto_adjust=True, progress=False)
-    close = data["Close"]
-    prices: dict[str, float] = {}
+    close = data["Close"] if "Close" in data else data
     for t in tickers:
-        series = close[t].dropna() if hasattr(close, "__getitem__") else close.dropna()
-        val = float(series.iloc[-1])
-        if math.isnan(val) or val <= 0:
-            raise ValueError(f"Invalid latest price for {t}")
-        prices[t] = val
+        series = close[t].dropna() if hasattr(close, "columns") else close.dropna()
+        if len(series) > 0:
+            prices[t] = float(series.iloc[-1])
     return prices
 
 
-def load_history_rows(history_path: Path) -> list[dict[str, str]]:
-    if not history_path.exists():
-        return []
-    with history_path.open(newline="", encoding="utf-8-sig") as f:
-        return [normalize_row(r) for r in csv.DictReader(f)]
-
-
-def main() -> None:
-    today_str = date.today().isoformat()
+def log_daily_snapshot():
     shares, cash = load_positions_and_cash(TRADES_FILE)
-    prices = fetch_prices(TICKERS)
+    prices = fetch_latest_prices(TICKERS)
 
-    positions_val = {t: shares[t] * prices[t] for t in TICKERS}
-    account_value = cash + sum(positions_val.values())
+    positions_value = sum(shares[t] * prices.get(t, 0.0) for t in TICKERS)
+    account_value = cash + positions_value
+    ret_pct = ((account_value - STARTING_CASH) / STARTING_CASH) * 100.0
+    run_date = date.today().isoformat()
+
     weights = {
-        t: (positions_val[t] / account_value) if account_value > 0 else 0.0
+        t: (shares[t] * prices.get(t, 0.0) / account_value) if account_value > 0 else 0.0
         for t in TICKERS
     }
+    core_weight = sum(weights[t] for t in CORE_TICKERS)
+    satellite_weight = sum(weights[t] for t in SATELLITE_TICKERS)
+    cash_weight = (cash / account_value) if account_value > 0 else 0.0
 
-    rows = load_history_rows(HISTORY_FILE)
-    prev_val = parse_float(rows[-1].get("account_value"), 0.0) if rows else 0.0
-    daily_return_pct = ((account_value / prev_val) - 1.0) * 100.0 if prev_val > 0 else 0.0
-
-    new_row = {
-        "date": today_str,
-        "account_value": f"{account_value:.2f}",
-        "cash": f"{cash:.2f}",
-        "VOO_shares": f"{shares['VOO']:.4f}",
-        "VT_shares": f"{shares['VT']:.4f}",
-        "NVDA_shares": f"{shares['NVDA']:.4f}",
-        "GOOGL_shares": f"{shares['GOOGL']:.4f}",
-        "VOO_weight": f"{weights['VOO']:.4f}",
-        "VT_weight": f"{weights['VT']:.4f}",
-        "NVDA_weight": f"{weights['NVDA']:.4f}",
-        "GOOGL_weight": f"{weights['GOOGL']:.4f}",
-        "daily_return_pct": f"{daily_return_pct:+.2f}",
+    row_out = {
+        "date": run_date,
+        "account_value": round(account_value, 2),
+        "cash": round(cash, 2),
+        "cash_weight": round(cash_weight, 4),
+        "core_weight": round(core_weight, 4),
+        "satellite_weight": round(satellite_weight, 4),
+        "return_pct": round(ret_pct, 4),
     }
+    for t in TICKERS:
+        row_out[f"{t}_shares"] = round(shares[t], 4)
+        row_out[f"{t}_price"] = round(prices.get(t, 0.0), 2)
+        row_out[f"{t}_weight"] = round(weights[t], 4)
 
-    updated_rows = [r for r in rows if (r.get("date") or "").strip() != today_str]
-    updated_rows.append(new_row)
+    fieldnames = list(row_out.keys())
+    existing_rows = []
+    if HISTORY_FILE.exists():
+        with HISTORY_FILE.open(newline="", encoding="utf-8-sig") as f:
+            existing_rows = [
+                r for r in csv.DictReader(f) if (r.get("date") or "").strip() != run_date
+            ]
+
+    existing_rows.append(row_out)
+    merged_fields = list(dict.fromkeys(
+        [k for r in existing_rows for k in r.keys()] + fieldnames
+    ))
 
     with HISTORY_FILE.open("w", newline="", encoding="utf-8") as f:
-        writer = csv.DictWriter(f, fieldnames=FIELDNAMES)
+        writer = csv.DictWriter(f, fieldnames=merged_fields)
         writer.writeheader()
-        for r in updated_rows:
-            writer.writerow({k: r.get(k, "") for k in FIELDNAMES})
+        writer.writerows(existing_rows)
 
     print(
-        f"Logged {today_str} -> Account: ${account_value:,.2f} | "
-        f"Cash: ${cash:,.2f} | Ret: {daily_return_pct:+.2f}%"
+        f"Logged {run_date} -> Account: ${account_value:,.2f} | "
+        f"Cash: ${cash:,.2f} ({cash_weight*100:.1f}%) | Ret: {ret_pct:+.2f}%"
     )
     for t in TICKERS:
         print(
-            f"  {t:5}: {shares[t]:8.4f} sh @ ${prices[t]:7.2f} "
-            f"(wt {weights[t]*100:5.1f}%)"
+            f"  {t:<6}: {shares[t]:>8.4f} sh @ ${prices.get(t, 0.0):>7.2f} "
+            f"(wt {weights[t]*100:>5.1f}%)"
         )
 
 
 if __name__ == "__main__":
-    main()
+    log_daily_snapshot()
