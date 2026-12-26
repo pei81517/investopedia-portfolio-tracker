@@ -11,52 +11,72 @@ BASE_DIR = Path(__file__).resolve().parent
 TICKERS = ["VOO", "VT", "NVDA", "GOOGL"]
 STARTING_CASH = 100_000.00
 FALLBACK_PRICES = {
-    "VOO": 672.50,
-    "VT": 149.30,
-    "NVDA": 141.44,
-    "GOOGL": 290.16,
+    "VOO": 680.68,
+    "VT": 150.92,
+    "NVDA": 141.83,
+    "GOOGL": 292.91,
 }
+HISTORY_FIELDS = [
+    "date",
+    "account_value",
+    "cash",
+    "cash_pct",
+    "ret_pct",
+    "VOO_sh",
+    "VT_sh",
+    "NVDA_sh",
+    "GOOGL_sh",
+]
 
 
-def resolve_trades_path() -> Path:
+def resolve_trades_path() -> tuple[Path, bool]:
     clean = BASE_DIR / "trades.csv"
     spaced = BASE_DIR / "trades .csv"
     if clean.exists():
-        return clean
+        return clean, spaced.exists()
     if spaced.exists():
-        return spaced
-    return clean
+        return spaced, False
+    return clean, False
 
 
-def load_positions_and_cash(trades_path: Path) -> tuple[dict[str, float], float]:
+def parse_float(value: str | None, default: float = 0.0) -> float:
+    if value is None:
+        return default
+    cleaned = value.replace("$", "").replace(",", "").strip()
+    if not cleaned:
+        return default
+    try:
+        return float(cleaned)
+    except ValueError:
+        return default
+
+
+def load_positions_and_cash(trades_path: Path) -> tuple[dict[str, float], float, int]:
     shares = {t: 0.0 for t in TICKERS}
     cash = STARTING_CASH
+    parsed_rows = 0
 
     if not trades_path.exists():
-        return shares, cash
+        return shares, cash, 0
 
-    with trades_path.open("r", encoding="utf-8", newline="") as f:
-        reader = csv.DictReader(f)
-        for row in reader:
-            norm = { (k or "").strip().lower(): (v or "").strip() for k, v in row.items() }
+    with trades_path.open("r", encoding="utf-8-sig", newline="") as f:
+        for row in csv.DictReader(f):
+            norm = {(k or "").strip().lower(): (v or "").strip() for k, v in row.items()}
             ticker = (norm.get("ticker") or norm.get("symbol") or "").upper()
             if ticker not in shares:
                 continue
 
             side = (norm.get("side") or norm.get("action") or "").lower()
-            qty_raw = norm.get("shares") or norm.get("quantity") or norm.get("qty") or "0"
-            price_raw = norm.get("price") or norm.get("fill_price") or norm.get("avg_price") or "0"
-
-            try:
-                qty = float(qty_raw)
-            except ValueError:
+            qty = parse_float(
+                norm.get("shares") or norm.get("quantity") or norm.get("qty")
+            )
+            price = parse_float(
+                norm.get("price") or norm.get("fill_price") or norm.get("avg_price")
+            )
+            if qty <= 0:
                 continue
 
-            try:
-                price = float(price_raw)
-            except ValueError:
-                price = 0.0
-
+            parsed_rows += 1
             if side in {"buy", "b"}:
                 shares[ticker] += qty
                 if price > 0:
@@ -66,7 +86,7 @@ def load_positions_and_cash(trades_path: Path) -> tuple[dict[str, float], float]
                 if price > 0:
                     cash += qty * price
 
-    return shares, cash
+    return shares, cash, parsed_rows
 
 
 def fetch_prices(tickers: list[str]) -> dict[str, float]:
@@ -75,7 +95,14 @@ def fetch_prices(tickers: list[str]) -> dict[str, float]:
         return prices
 
     try:
-        data = yf.download(tickers, period="5d", progress=False, auto_adjust=True)
+        data = yf.download(
+            tickers,
+            period="5d",
+            interval="1d",
+            auto_adjust=True,
+            progress=False,
+            threads=False,
+        )
         if data is not None and not data.empty:
             close = data["Close"] if "Close" in data else data
             for t in tickers:
@@ -96,53 +123,48 @@ def fetch_prices(tickers: list[str]) -> dict[str, float]:
 def load_previous_account_value(history_path: Path, today_str: str) -> float | None:
     if not history_path.exists():
         return None
-    with history_path.open("r", encoding="utf-8", newline="") as f:
+    with history_path.open("r", encoding="utf-8-sig", newline="") as f:
         rows = list(csv.DictReader(f))
-    prior = [r for r in rows if r.get("date") != today_str]
+    prior = [r for r in rows if (r.get("date") or "").strip() != today_str]
     if not prior:
         return None
-    try:
-        return float(prior[-1]["account_value"])
-    except (KeyError, ValueError):
-        return None
+    prior.sort(key=lambda r: r.get("date", ""))
+    val = parse_float(prior[-1].get("account_value"), default=-1.0)
+    return val if val > 0 else None
 
 
-def upsert_daily_history(history_path: Path, record: dict) -> None:
-    fieldnames = [
-        "date",
-        "account_value",
-        "cash",
-        "cash_pct",
-        "ret_pct",
-        "VOO_sh",
-        "VT_sh",
-        "NVDA_sh",
-        "GOOGL_sh",
-    ]
-    existing: list[dict] = []
+def upsert_daily_history(history_path: Path, record: dict[str, str]) -> None:
+    existing: list[dict[str, str]] = []
     if history_path.exists():
-        with history_path.open("r", encoding="utf-8", newline="") as f:
+        with history_path.open("r", encoding="utf-8-sig", newline="") as f:
             existing = list(csv.DictReader(f))
 
-    updated = [r for r in existing if r.get("date") != record["date"]]
+    updated = [r for r in existing if (r.get("date") or "").strip() != record["date"]]
     updated.append(record)
     updated.sort(key=lambda r: r.get("date", ""))
 
     with history_path.open("w", encoding="utf-8", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=fieldnames)
+        writer = csv.DictWriter(f, fieldnames=HISTORY_FIELDS)
         writer.writeheader()
         for r in updated:
-            writer.writerow({k: r.get(k, "") for k in fieldnames})
+            writer.writerow({k: r.get(k, "") for k in HISTORY_FIELDS})
 
 
 def main() -> None:
     today_str = date.today().isoformat()
-    trades_path = resolve_trades_path()
+    trades_path, has_duplicate_spaced = resolve_trades_path()
     history_path = BASE_DIR / "daily_history.csv"
 
-    shares, cash = load_positions_and_cash(trades_path)
-    prices = fetch_prices(TICKERS)
+    if has_duplicate_spaced:
+        print("Warning: both trades.csv and 'trades .csv' exist; using trades.csv.")
+    elif trades_path.name == "trades .csv":
+        print("Warning: using 'trades .csv' — rename to trades.csv before GitHub upload.")
 
+    shares, cash, parsed_rows = load_positions_and_cash(trades_path)
+    if parsed_rows == 0:
+        print(f"Warning: no valid trade rows parsed from {trades_path.name}.")
+
+    prices = fetch_prices(TICKERS)
     positions_value = sum(shares[t] * prices[t] for t in TICKERS)
     account_value = cash + positions_value
     cash_pct = (cash / account_value * 100.0) if account_value else 0.0
