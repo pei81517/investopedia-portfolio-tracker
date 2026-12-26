@@ -10,38 +10,51 @@ NEG_LOG_FILE = BASE_DIR / "negotiations_log.csv"
 TICKERS = ["VOO", "VT", "NVDA", "GOOGL"]
 
 
-def load_history(path: Path) -> list[dict]:
+def parse_float(value: str | None, default: float = 0.0) -> float:
+    if value is None:
+        return default
+    cleaned = value.replace("NZ$", "").replace("$", "").replace(",", "").strip()
+    if not cleaned:
+        return default
+    try:
+        return float(cleaned)
+    except ValueError:
+        return default
+
+
+def load_history(path: Path) -> list[dict[str, str]]:
     if not path.exists():
         return []
-    with path.open("r", encoding="utf-8", newline="") as f:
+    with path.open("r", encoding="utf-8-sig", newline="") as f:
         rows = list(csv.DictReader(f))
-    rows.sort(key=lambda r: r.get("date", ""))
+    rows.sort(key=lambda r: (r.get("date") or "").strip())
     return rows
 
 
-def compute_portfolio_metrics(rows: list[dict]) -> dict:
+def compute_portfolio_metrics(rows: list[dict[str, str]]) -> dict:
     if not rows:
         return {"days": 0}
 
     values = []
-    returns = []
     for r in rows:
-        try:
-            values.append(float(r["account_value"]))
-        except (KeyError, ValueError):
-            continue
+        val = parse_float(r.get("account_value"), default=-1.0)
+        if val > 0:
+            values.append(val)
 
-    for i in range(1, len(values)):
-        prev_v, cur_v = values[i - 1], values[i]
-        if prev_v > 0:
-            returns.append((cur_v - prev_v) / prev_v)
+    if not values:
+        return {"days": 0}
 
-    start_v = values[0] if values else 0.0
-    end_v = values[-1] if values else 0.0
+    returns = [
+        (values[i] - values[i - 1]) / values[i - 1]
+        for i in range(1, len(values))
+        if values[i - 1] > 0
+    ]
+
+    start_v = values[0]
+    end_v = values[-1]
     total_ret_pct = ((end_v - start_v) / start_v * 100.0) if start_v > 0 else 0.0
 
-    # Max drawdown
-    peak = values[0] if values else 0.0
+    peak = values[0]
     max_dd_pct = 0.0
     for v in values:
         if v > peak:
@@ -51,7 +64,6 @@ def compute_portfolio_metrics(rows: list[dict]) -> dict:
             if dd > max_dd_pct:
                 max_dd_pct = dd
 
-    # Sample volatility & annualized Sharpe (rf=0)
     vol_pct = 0.0
     sharpe = 0.0
     if len(returns) >= 2:
@@ -63,18 +75,12 @@ def compute_portfolio_metrics(rows: list[dict]) -> dict:
             sharpe = (mean_r / std_r) * math.sqrt(252)
 
     latest = rows[-1]
-    shares = {}
-    for t in TICKERS:
-        raw = latest.get(f"{t}_sh", "0")
-        try:
-            shares[t] = float(raw)
-        except ValueError:
-            shares[t] = 0.0
+    shares = {t: parse_float(latest.get(f"{t}_sh"), default=0.0) for t in TICKERS}
 
     return {
         "days": len(values),
-        "start_date": rows[0].get("date", ""),
-        "end_date": latest.get("date", ""),
+        "start_date": (rows[0].get("date") or "").strip(),
+        "end_date": (latest.get("date") or "").strip(),
         "start_value": start_v,
         "end_value": end_v,
         "total_ret_pct": total_ret_pct,
@@ -88,7 +94,7 @@ def compute_portfolio_metrics(rows: list[dict]) -> dict:
 def compute_negotiation_metrics(path: Path) -> dict | None:
     if not path.exists():
         return None
-    with path.open("r", encoding="utf-8", newline="") as f:
+    with path.open("r", encoding="utf-8-sig", newline="") as f:
         rows = list(csv.DictReader(f))
     if not rows:
         return None
@@ -100,10 +106,9 @@ def compute_negotiation_metrics(path: Path) -> dict | None:
         decisions[dec] = decisions.get(dec, 0) + 1
         raw_offer = (r.get("buyer_offer_nzd") or "").strip()
         if raw_offer:
-            try:
-                offers.append(float(raw_offer))
-            except ValueError:
-                pass
+            offer = parse_float(raw_offer, default=-1.0)
+            if offer >= 0:
+                offers.append(offer)
 
     return {
         "events": len(rows),
@@ -115,25 +120,33 @@ def compute_negotiation_metrics(path: Path) -> dict | None:
 def main() -> None:
     print("=== Portfolio Analytics Summary ===")
     if not TRADES_CLEAN.exists() and TRADES_SPACED.exists():
-        print("Note: 'trades .csv' found without 'trades.csv' — reconcile filenames for single source of truth.")
+        print("Warning: 'trades .csv' found without 'trades.csv' — export trades.csv first.")
+    elif TRADES_CLEAN.exists() and TRADES_SPACED.exists():
+        print("Warning: duplicate 'trades .csv' still exists alongside trades.csv.")
 
     history_rows = load_history(HISTORY_FILE)
     metrics = compute_portfolio_metrics(history_rows)
 
     if metrics.get("days", 0) == 0:
-        print("No rows in daily_history.csv yet. Run daily_tracker.py first.")
+        print("No valid rows in daily_history.csv yet. Run daily_tracker.py first.")
     else:
-        print(f"Window      : {metrics['start_date']} -> {metrics['end_date']} ({metrics['days']} pts)")
-        print(f"Account     : ${metrics['start_value']:,.2f} -> ${metrics['end_value']:,.2f} ({metrics['total_ret_pct']:+.2f}%)")
-        print(f"Max Drawdown: {metrics['max_dd_pct']:.2f}%")
-        print(f"Ann. Vol    : {metrics['ann_vol_pct']:.2f}% | Sharpe (rf=0): {metrics['sharpe_rf0']:.2f}")
+        print(f"Window       : {metrics['start_date']} -> {metrics['end_date']} ({metrics['days']} pts)")
+        print(
+            f"Account      : ${metrics['start_value']:,.2f} -> ${metrics['end_value']:,.2f} "
+            f"({metrics['total_ret_pct']:+.2f}%)"
+        )
+        print(f"Max Drawdown : {metrics['max_dd_pct']:.2f}%")
+        print(f"Ann. Vol     : {metrics['ann_vol_pct']:.2f}% | Sharpe (rf=0): {metrics['sharpe_rf0']:.2f}")
         sh_str = ", ".join(f"{t}={metrics['shares'][t]:.4f}" for t in TICKERS)
         print(f"Latest Shares: {sh_str}")
 
     neg = compute_negotiation_metrics(NEG_LOG_FILE)
     if neg:
-        print("\n=== Negotiation Telemetry (Secondary Module) ===")
-        print(f"Events: {neg['events']} | Avg Offer: NZ${neg['avg_offer_nzd']:.2f} | Decisions: {neg['decisions']}")
+        print("\n=== Negotiation Telemetry (Simulation Module) ===")
+        print(
+            f"Events: {neg['events']} | Avg Offer: NZ${neg['avg_offer_nzd']:.2f} | "
+            f"Decisions: {neg['decisions']}"
+        )
 
 
 if __name__ == "__main__":
