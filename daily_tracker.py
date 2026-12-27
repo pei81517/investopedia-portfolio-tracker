@@ -1,4 +1,5 @@
 import csv
+import json
 from datetime import date
 from pathlib import Path
 
@@ -10,6 +11,7 @@ except ImportError:
 BASE_DIR = Path(__file__).resolve().parent
 TICKERS = ["VOO", "VT", "NVDA", "GOOGL"]
 STARTING_CASH = 100_000.00
+CACHE_FILE = BASE_DIR / "prices_cache.json"
 FALLBACK_PRICES = {
     "VOO": 680.68,
     "VT": 150.92,
@@ -89,10 +91,52 @@ def load_positions_and_cash(trades_path: Path) -> tuple[dict[str, float], float,
     return shares, cash, parsed_rows
 
 
-def fetch_prices(tickers: list[str]) -> dict[str, float]:
+def load_cached_prices() -> dict[str, float]:
     prices = dict(FALLBACK_PRICES)
-    if yf is None:
+    if not CACHE_FILE.exists():
         return prices
+    try:
+        raw = json.loads(CACHE_FILE.read_text(encoding="utf-8"))
+        for t in TICKERS:
+            val = float(raw.get(t, prices[t]))
+            if val > 0:
+                prices[t] = val
+    except Exception:
+        pass
+    return prices
+
+
+def save_cached_prices(prices: dict[str, float], as_of: str) -> None:
+    payload = {"as_of": as_of, **{t: round(prices[t], 4) for t in TICKERS}}
+    CACHE_FILE.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+
+
+def extract_last_close(data, ticker: str, tickers: list[str]) -> float | None:
+    close = data["Close"] if "Close" in data else data
+    if hasattr(close, "columns"):
+        if ticker in close.columns:
+            series = close[ticker].dropna()
+            if not series.empty:
+                return float(series.iloc[-1])
+        # Handle yfinance MultiIndex where ticker is level 1
+        if getattr(close.columns, "nlevels", 1) > 1:
+            for col in close.columns:
+                if ticker in col:
+                    series = close[col].dropna()
+                    if not series.empty:
+                        return float(series.iloc[-1])
+    elif len(tickers) == 1:
+        series = close.dropna()
+        if not series.empty:
+            return float(series.iloc[-1])
+    return None
+
+
+def fetch_prices(tickers: list[str], today_str: str) -> tuple[dict[str, float], str]:
+    prices = load_cached_prices()
+    source = "cache/fallback"
+    if yf is None:
+        return prices, source
 
     try:
         data = yf.download(
@@ -104,20 +148,22 @@ def fetch_prices(tickers: list[str]) -> dict[str, float]:
             threads=False,
         )
         if data is not None and not data.empty:
-            close = data["Close"] if "Close" in data else data
+            updated = 0
             for t in tickers:
-                if hasattr(close, "columns") and t in close.columns:
-                    series = close[t].dropna()
-                    if not series.empty:
-                        prices[t] = float(series.iloc[-1])
-                elif len(tickers) == 1:
-                    series = close.dropna()
-                    if not series.empty:
-                        prices[t] = float(series.iloc[-1])
+                px = extract_last_close(data, t, tickers)
+                if px is not None and px > 0:
+                    prices[t] = px
+                    updated += 1
+            if updated == len(tickers):
+                save_cached_prices(prices, today_str)
+                source = "yfinance"
+            elif updated > 0:
+                save_cached_prices(prices, today_str)
+                source = "yfinance+cache"
     except Exception:
         pass
 
-    return prices
+    return prices, source
 
 
 def load_previous_account_value(history_path: Path, today_str: str) -> float | None:
@@ -128,7 +174,7 @@ def load_previous_account_value(history_path: Path, today_str: str) -> float | N
     prior = [r for r in rows if (r.get("date") or "").strip() != today_str]
     if not prior:
         return None
-    prior.sort(key=lambda r: r.get("date", ""))
+    prior.sort(key=lambda r: (r.get("date") or "").strip())
     val = parse_float(prior[-1].get("account_value"), default=-1.0)
     return val if val > 0 else None
 
@@ -141,7 +187,7 @@ def upsert_daily_history(history_path: Path, record: dict[str, str]) -> None:
 
     updated = [r for r in existing if (r.get("date") or "").strip() != record["date"]]
     updated.append(record)
-    updated.sort(key=lambda r: r.get("date", ""))
+    updated.sort(key=lambda r: (r.get("date") or "").strip())
 
     with history_path.open("w", encoding="utf-8", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=HISTORY_FIELDS)
@@ -158,13 +204,13 @@ def main() -> None:
     if has_duplicate_spaced:
         print("Warning: both trades.csv and 'trades .csv' exist; using trades.csv.")
     elif trades_path.name == "trades .csv":
-        print("Warning: using 'trades .csv' — rename to trades.csv before GitHub upload.")
+        print("Warning: using 'trades .csv' — export clean trades.csv before GitHub upload.")
 
     shares, cash, parsed_rows = load_positions_and_cash(trades_path)
     if parsed_rows == 0:
         print(f"Warning: no valid trade rows parsed from {trades_path.name}.")
 
-    prices = fetch_prices(TICKERS)
+    prices, source = fetch_prices(TICKERS, today_str)
     positions_value = sum(shares[t] * prices[t] for t in TICKERS)
     account_value = cash + positions_value
     cash_pct = (cash / account_value * 100.0) if account_value else 0.0
@@ -189,13 +235,14 @@ def main() -> None:
     upsert_daily_history(history_path, record)
 
     print(
-        f"Logged {today_str} -> Account: ${account_value:,.2f} | "
-        f"Cash: ${cash:,.2f} ({cash_pct:.1f}%) | Ret: {ret_pct:+.2f}%"
+        f"Logged {today_str} [{source}] -> Account: ${account_value:,.2f} | "
+        f"Positions: ${positions_value:,.2f} | Cash: ${cash:,.2f} ({cash_pct:.1f}%) | "
+        f"Ret: {ret_pct:+.2f}%"
     )
     for t in TICKERS:
         val = shares[t] * prices[t]
         wt = (val / account_value * 100.0) if account_value else 0.0
-        print(f"  {t:<6}: {shares[t]:>7.4f} sh @ $ {prices[t]:>6.2f} (wt {wt:>5.1f}%)")
+        print(f"  {t:<6}: {shares[t]:>7.4f} sh @ ${prices[t]:>7.2f} (wt {wt:>5.1f}%)")
 
 
 if __name__ == "__main__":
