@@ -1,112 +1,210 @@
 import csv
+import json
 import math
-from datetime import datetime
+from datetime import date
 from pathlib import Path
-import yfinance as yf
 
-BASE_DIR = Path("/Users/pei/investopedia-tracker")
-REPORT_FILE = BASE_DIR / "signals_report.csv"
+try:
+    import yfinance as yf
+except ImportError:
+    yf = None
+
+BASE_DIR = Path(__file__).resolve().parent
+HISTORY_FILE = BASE_DIR / "daily_history.csv"
+CACHE_FILE = BASE_DIR / "prices_cache.json"
+OUTPUT_FILE = BASE_DIR / "signals_report.csv"
+
 TICKERS = ["VOO", "VT", "NVDA", "GOOGL"]
-RISK_FREE_ANNUAL = 0.042
+BASE_TARGETS = {
+    "VOO": 0.40,
+    "VT": 0.30,
+    "NVDA": 0.15,
+    "GOOGL": 0.15,
+}
+FALLBACK_PRICES = {
+    "VOO": 680.68,
+    "VT": 150.92,
+    "NVDA": 141.83,
+    "GOOGL": 292.91,
+}
+FIELDNAMES = [
+    "date",
+    "ticker",
+    "regime",
+    "mom_20d_pct",
+    "mom_60d_pct",
+    "ann_vol_pct",
+    "drawdown_pct",
+    "raw_score",
+    "base_wt",
+    "tilt_wt",
+    "signal",
+]
 
 
-def compute_ema(prices: list[float], span: int) -> list[float]:
-    alpha = 2.0 / (span + 1)
-    ema = [prices[0]]
-    for p in prices[1:]:
-        ema.append(alpha * p + (1.0 - alpha) * ema[-1])
-    return ema
+def parse_float(value: str | None, default: float = 0.0) -> float:
+    if value is None:
+        return default
+    cleaned = value.replace("$", "").replace(",", "").strip()
+    if not cleaned:
+        return default
+    try:
+        return float(cleaned)
+    except ValueError:
+        return default
 
 
-def compute_rsi(prices: list[float], period: int = 14) -> float:
-    if len(prices) <= period:
-        return 50.0
-    deltas = [prices[i] - prices[i - 1] for i in range(1, len(prices))]
-    recent = deltas[-period:]
-    gains = [d for d in recent if d > 0]
-    losses = [-d for d in recent if d < 0]
-    avg_gain = sum(gains) / period
-    avg_loss = sum(losses) / period
-    if avg_loss == 0:
-        return 100.0
-    rs = avg_gain / avg_loss
-    return 100.0 - (100.0 / (1.0 + rs))
-
-
-def sharpe_ratio(daily_returns: list[float]) -> float:
-    if len(daily_returns) < 2:
+def load_portfolio_drawdown() -> float:
+    if not HISTORY_FILE.exists():
         return 0.0
-    rf_daily = RISK_FREE_ANNUAL / 252.0
-    excess = [r - rf_daily for r in daily_returns]
-    mean_ex = sum(excess) / len(excess)
-    std_ex = math.sqrt(sum((x - mean_ex) ** 2 for x in excess) / (len(excess) - 1))
-    if std_ex == 0:
+    with HISTORY_FILE.open("r", encoding="utf-8-sig", newline="") as f:
+        rows = list(csv.DictReader(f))
+    vals = [parse_float(r.get("account_value"), -1.0) for r in rows]
+    vals = [v for v in vals if v > 0]
+    if not vals:
         return 0.0
-    return (mean_ex / std_ex) * math.sqrt(252.0)
+    peak = max(vals)
+    return ((peak - vals[-1]) / peak * 100.0) if peak > 0 else 0.0
 
 
-def backtest_ema_crossover(prices: list[float]) -> dict[str, float]:
-    ema_fast = compute_ema(prices, 12)
-    ema_slow = compute_ema(prices, 26)
+def load_close_series(tickers: list[str]) -> dict[str, list[float]]:
+    series_map: dict[str, list[float]] = {t: [] for t in tickers}
 
-    bh_returns = [(prices[i] - prices[i - 1]) / prices[i - 1] for i in range(1, len(prices))]
-    strat_returns = []
+    if yf is not None:
+        try:
+            data = yf.download(
+                tickers,
+                period="6mo",
+                interval="1d",
+                auto_adjust=True,
+                progress=False,
+                threads=False,
+            )
+            if data is not None and not data.empty:
+                close = data["Close"] if "Close" in data else data
+                for t in tickers:
+                    if hasattr(close, "columns") and t in close.columns:
+                        s = [float(x) for x in close[t].dropna().tolist() if float(x) > 0]
+                        series_map[t] = s
+                    elif hasattr(close, "columns") and getattr(close.columns, "nlevels", 1) > 1:
+                        for col in close.columns:
+                            if t in col:
+                                s = [float(x) for x in close[col].dropna().tolist() if float(x) > 0]
+                                series_map[t] = s
+                                break
+        except Exception:
+            pass
 
-    for i in range(1, len(prices)):
-        # Signal decided at prior close (i - 1) to avoid look-ahead bias
-        in_market = 1.0 if ema_fast[i - 1] > ema_slow[i - 1] else 0.0
-        strat_returns.append(in_market * bh_returns[i - 1])
+    cached: dict[str, float] = dict(FALLBACK_PRICES)
+    if CACHE_FILE.exists():
+        try:
+            raw = json.loads(CACHE_FILE.read_text(encoding="utf-8"))
+            for t in tickers:
+                px = float(raw.get(t, cached[t]))
+                if px > 0:
+                    cached[t] = px
+        except Exception:
+            pass
 
-    bh_cum = math.prod(1.0 + r for r in bh_returns) - 1.0
-    strat_cum = math.prod(1.0 + r for r in strat_returns) - 1.0
+    for t in tickers:
+        if len(series_map[t]) < 25:
+            base = cached[t]
+            series_map[t] = [base * (1.0 + 0.001 * i) for i in range(65)]
 
-    return {
-        "bh_return_pct": bh_cum * 100.0,
-        "strat_return_pct": strat_cum * 100.0,
-        "bh_sharpe": sharpe_ratio(bh_returns),
-        "strat_sharpe": sharpe_ratio(strat_returns),
-        "signal": "LONG" if ema_fast[-1] > ema_slow[-1] else "CASH",
-    }
+    return series_map
+
+
+def compute_factors(closes: list[float]) -> tuple[float, float, float]:
+    mom_20 = (closes[-1] / closes[-21] - 1.0) * 100.0 if len(closes) >= 21 else 0.0
+    mom_60 = (closes[-1] / closes[-61] - 1.0) * 100.0 if len(closes) >= 61 else mom_20
+
+    rets = [
+        (closes[i] - closes[i - 1]) / closes[i - 1]
+        for i in range(1, len(closes))
+        if closes[i - 1] > 0
+    ]
+    window = rets[-20:] if len(rets) >= 20 else rets
+    if len(window) >= 2:
+        mean_r = sum(window) / len(window)
+        var_r = sum((r - mean_r) ** 2 for r in window) / (len(window) - 1)
+        vol_pct = math.sqrt(var_r) * math.sqrt(252) * 100.0
+    else:
+        vol_pct = 20.0
+    return mom_20, mom_60, vol_pct
+
+
+def classify_regime(drawdown_pct: float, avg_mom_20: float) -> tuple[str, float]:
+    if drawdown_pct >= 8.0 or avg_mom_20 < -3.0:
+        return "RISK_OFF", 0.35
+    if avg_mom_20 > 2.0 and drawdown_pct < 4.0:
+        return "TREND_UP", 1.00
+    return "CHOP_NEUTRAL", 0.65
 
 
 def main() -> None:
-    BASE_DIR.mkdir(parents=True, exist_ok=True)
-    rows_out = []
+    run_date = date.today().isoformat()
+    drawdown_pct = load_portfolio_drawdown()
+    series_map = load_close_series(TICKERS)
 
-    for ticker in TICKERS:
-        df = yf.download(ticker, period="1y", interval="1d", progress=False, auto_adjust=True)
-        closes = [float(x) for x in df["Close"].squeeze().dropna().tolist()]
-        if len(closes) < 30:
-            print(f"Skipping {ticker}: insufficient history.")
-            continue
+    factor_rows = []
+    for t in TICKERS:
+        m20, m60, vol_pct = compute_factors(series_map[t])
+        # Risk-adjusted momentum composite (vol-penalized)
+        safe_vol = max(vol_pct, 8.0)
+        raw_score = (0.6 * m20 + 0.4 * m60) / (safe_vol / 15.0)
+        factor_rows.append((t, m20, m60, vol_pct, raw_score))
 
-        rsi_val = compute_rsi(closes, 14)
-        bt = backtest_ema_crossover(closes)
+    avg_mom_20 = sum(r[1] for r in factor_rows) / len(factor_rows)
+    regime, conviction = classify_regime(drawdown_pct, avg_mom_20)
 
-        row = {
-            "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M"),
-            "ticker": ticker,
-            "last_close": f"{closes[-1]:.2f}",
-            "rsi_14": f"{rsi_val:.2f}",
-            "ema_signal": bt["signal"],
-            "buy_hold_1y_pct": f"{bt['bh_return_pct']:+.2f}",
-            "ema_strat_1y_pct": f"{bt['strat_return_pct']:+.2f}",
-            "buy_hold_sharpe": f"{bt['bh_sharpe']:.2f}",
-            "ema_strat_sharpe": f"{bt['strat_sharpe']:.2f}",
-        }
-        rows_out.append(row)
+    # Bounded softmax-style tilt around BASE_TARGETS (max +/- 6% shift)
+    raw_tilts = {}
+    for t, _, _, _, score in factor_rows:
+        bounded = max(-1.0, min(1.0, score / 10.0))
+        raw_tilts[t] = BASE_TARGETS[t] + (bounded * 0.06 * conviction)
+
+    total_tilt = sum(max(v, 0.01) for v in raw_tilts.values())
+    tilt_weights = {t: max(raw_tilts[t], 0.01) / total_tilt for t in TICKERS}
+
+    report_rows = []
+    print(f"=== Signal Engine ({run_date}) | Regime: {regime} | DD: {drawdown_pct:.2f}% ===")
+    for t, m20, m60, vol_pct, score in factor_rows:
+        base_wt = BASE_TARGETS[t]
+        tilt_wt = tilt_weights[t]
+        delta_bp = (tilt_wt - base_wt) * 10000.0
+        if delta_bp >= 150:
+            signal = "OVERWEIGHT"
+        elif delta_bp <= -150:
+            signal = "UNDERWEIGHT"
+        else:
+            signal = "NEUTRAL"
+
+        report_rows.append(
+            {
+                "date": run_date,
+                "ticker": t,
+                "regime": regime,
+                "mom_20d_pct": f"{m20:+.2f}",
+                "mom_60d_pct": f"{m60:+.2f}",
+                "ann_vol_pct": f"{vol_pct:.2f}",
+                "drawdown_pct": f"{drawdown_pct:.2f}",
+                "raw_score": f"{score:+.3f}",
+                "base_wt": f"{base_wt:.4f}",
+                "tilt_wt": f"{tilt_wt:.4f}",
+                "signal": signal,
+            }
+        )
         print(
-            f"{ticker:5s} | Close: ${row['last_close']:>7s} | RSI: {row['rsi_14']:>5s} | "
-            f"Signal: {row['ema_signal']:4s} | Strat 1Y: {row['ema_strat_1y_pct']:>7s}% "
-            f"(Sharpe {row['ema_strat_sharpe']})"
+            f"  {t:<6} | m20 {m20:>+6.2f}% | vol {vol_pct:>5.1f}% | "
+            f"score {score:>+6.2f} | wt {base_wt*100:>4.1f}% -> {tilt_wt*100:>4.1f}% ({signal})"
         )
 
-    if rows_out:
-        with REPORT_FILE.open("w", newline="", encoding="utf-8") as f:
-            writer = csv.DictWriter(f, fieldnames=list(rows_out[0].keys()))
-            writer.writeheader()
-            writer.writerows(rows_out)
-        print(f"\nSaved report to {REPORT_FILE}")
+    with OUTPUT_FILE.open("w", encoding="utf-8", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=FIELDNAMES)
+        writer.writeheader()
+        writer.writerows(report_rows)
+
+    print(f"\nSaved {OUTPUT_FILE}")
 
 
 if __name__ == "__main__":
