@@ -1,0 +1,6 @@
+uploaded_utc,local_time,timezone,date_key,file_count,total_bytes,batch_sha256,missing_files,notes
+2027-01-01 09:48:37 UTC,2027-01-01 22:48:37,Pacific/Auckland (NZDT),2027-01-01,13,43508,f0d5ca06ed2b,walkforward_backtest.py;trades.csv;backtest_summary.csv,"missing=walkforward_backtest.py,trades.csv,backtest_summary.csv"
+2027-01-01 09:49:06 UTC,2027-01-01 22:49:06,Pacific/Auckland (NZDT),2027-01-01,13,43508,f0d5ca06ed2b,walkforward_backtest.py;trades.csv;backtest_summary.csv,"missing=walkforward_backtest.py,trades.csv,backtest_summary.csv"
+2027-01-01 09:50:50 UTC,2027-01-01 22:50:50,Pacific/Auckland (NZDT),2027-01-01,13,43479,d7e4a4edce19,walkforward_backtest.py;trades.csv;backtest_summary.csv,"missing=walkforward_backtest.py,trades.csv,backtest_summary.csv"
+2027-01-01 09:57:25 UTC,2027-01-01 22:57:25,Pacific/Auckland (NZDT),2027-01-01,15,50997,1737c514b41b,trades.csv,missing=trades.csv
+2027-01-01 10:00:19 UTC,2027-01-01 23:00:19,Pacific/Auckland (NZDT),2027-01-01,15,51066,69460553a65f,trades.csv,missing=trades.csv
