@@ -1,0 +1,4 @@
+run_date,strategy,days,start_usd,end_usd,cagr_pct,ann_vol_pct,max_dd_pct,sharpe,sortino,calmar,rebalances,total_cost_usd
+2027-01-01,buy_and_hold,251,100000.00,98561.67,-1.45,20.28,19.61,-0.17,-0.24,-0.07,0,0.00
+2027-01-01,monthly_calendar,251,100000.00,99053.26,-0.95,20.43,19.82,-0.14,-0.20,-0.05,11,9.00
+2027-01-01,drift_band_5pct,251,100000.00,98561.67,-1.45,20.28,19.61,-0.17,-0.24,-0.07,0,0.00
