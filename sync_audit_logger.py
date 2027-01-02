@@ -3,7 +3,6 @@ import hashlib
 from datetime import datetime, timezone
 from pathlib import Path
 
-
 BASE_DIR = Path(__file__).resolve().parent
 MANIFEST_FILE = BASE_DIR / "sync_manifest.csv"
 TRADES_CLEAN = BASE_DIR / "trades.csv"
@@ -43,8 +42,8 @@ FIELDNAMES = [
 def detect_local_tz() -> tuple[datetime, str]:
     now_local = datetime.now().astimezone()
     tz_name = now_local.tzname() or "LOCAL"
-    # Normalize common travel labels if needed
-    offset_hours = now_local.utcoffset().total_seconds() / 3600.0 if now_local.utcoffset() else 0.0
+    offset = now_local.utcoffset()
+    offset_hours = offset.total_seconds() / 3600.0 if offset else 0.0
     if offset_hours == 13.0:
         tz_name = "Pacific/Auckland (NZDT)"
     elif offset_hours == 8.0:
@@ -105,8 +104,14 @@ def main() -> None:
             writer.writeheader()
         writer.writerow(row)
 
-    print(f"Logged upload audit -> {row['uploaded_utc']} | Local: {row['local_time']} ({tz_label})")
-    print(f"Files present: {present_count}/{len(TRACKED_FILES)} | Bytes: {total_bytes:,} | SHA: {fingerprint}")
+    print(
+        f"Logged upload audit -> {row['uploaded_utc']} | "
+        f"Local: {row['local_time']} ({tz_label})"
+    )
+    print(
+        f"Files present: {present_count}/{len(TRACKED_FILES)} | "
+        f"Bytes: {total_bytes:,} | SHA: {fingerprint}"
+    )
     if notes:
         print(f"Audit flags: {row['notes']}")
 
